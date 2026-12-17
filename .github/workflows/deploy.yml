@@ -126,8 +126,6 @@ jobs:
           set -euo pipefail
           extension_version="$(git tag --points-at HEAD | head -n 1)"
           extension_version="${extension_version:-$(git rev-parse --short HEAD)}"
-          duckdb_version="$(git -C duckdb tag --points-at HEAD | head -n 1)"
-          duckdb_version="${duckdb_version:-$(git -C duckdb rev-parse --short HEAD)}"
           deploy_args=()
           if [[ "${DEPLOY_LATEST}" == "true" ]]; then
             deploy_args+=(--latest)
@@ -136,11 +134,11 @@ jobs:
             deploy_args+=(--versioned)
           fi
           set -x
+          # The DuckDB folder comes from the artifacts.
           python3 extension-ci-tools/scripts/deploy_artifacts.py \
             --root "$CI_EXTENSION_ARTIFACT_DIR" \
             --script "$DEPLOY_SCRIPT" \
             --extension-version "$extension_version" \
-            --duckdb-version "$duckdb_version" \
             --bucket duckdb-extensions-nightly \
             --extensions "$DEPLOY_EXTENSIONS" \
             "${deploy_args[@]}"
