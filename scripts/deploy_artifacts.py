@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
-"""Deploy every unique extension binary found in downloaded group artifacts."""
+"""Deploy every unique extension binary found in downloaded group artifacts.
+
+The artifacts keep the layout of DuckDB's local extension repository,
+<duckdb version>/<architecture>/<file>. DuckDB's build names the first folder
+after the version the built DuckDB looks extensions up under (the release, alpha
+or rc version, or for a dev build the first 10 characters of the commit), and
+stamps the same version into each C++ extension, which LOAD checks. Extensions
+deploy under that folder.
+"""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path, PurePath
+import re
 import shutil
 import subprocess
 import tempfile
 
 
 class DeploymentError(RuntimeError):
-    """One or more extension deployments failed."""
+    """The artifacts cannot be deployed, or one or more uploads failed."""
 
 
 def extension_name(path: Path) -> str:
@@ -24,18 +33,23 @@ def extension_name(path: Path) -> str:
     raise ValueError(f"not a DuckDB extension binary: {path}")
 
 
-def extension_architecture(root: Path, path: Path) -> str:
+def extension_layout(root: Path, path: Path) -> tuple[str, str]:
+    """Return the (DuckDB version, architecture) folders of an extension binary."""
     relative_path = path.relative_to(root)
     if len(relative_path.parts) < 3:
         raise ValueError(
             f"extension binary does not use <version>/<architecture>/<file> layout: "
             f"{path}"
         )
-    return relative_path.parent.name
+    return relative_path.parts[-3], relative_path.parts[-2]
 
 
-def discover_extensions(root: Path) -> list[tuple[str, str, Path]]:
-    candidates = sorted(
+def extension_architecture(root: Path, path: Path) -> str:
+    return extension_layout(root, path)[1]
+
+
+def extension_candidates(root: Path) -> list[Path]:
+    return sorted(
         path
         for path in root.rglob("*.duckdb_extension*")
         if path.is_file()
@@ -44,6 +58,31 @@ def discover_extensions(root: Path) -> list[tuple[str, str, Path]]:
             or path.name.endswith(".duckdb_extension.wasm")
         )
     )
+
+
+def layout_duckdb_version(root: Path) -> str:
+    versions = sorted(
+        {extension_layout(root, path)[0] for path in extension_candidates(root)}
+    )
+    if len(versions) > 1:
+        raise DeploymentError(
+            f"extension artifacts below {root} were built for more than one "
+            f"DuckDB version: {', '.join(versions)}"
+        )
+    if not versions:
+        return ""
+    version = versions[0]
+    if not (version.startswith("v") or re.fullmatch(r"[0-9a-f]{10}", version)):
+        raise DeploymentError(
+            f"extension artifacts below {root} use the DuckDB folder {version!r}; "
+            "DuckDB looks extensions up only under a version (v...) or a "
+            "10-character commit"
+        )
+    return version
+
+
+def discover_extensions(root: Path) -> list[tuple[str, str, Path]]:
+    candidates = extension_candidates(root)
     selected: dict[tuple[str, str], Path] = {}
     for path in candidates:
         name = extension_name(path)
@@ -66,15 +105,24 @@ def deploy_extensions(
     root: Path,
     script: PurePath,
     extension_version: str,
-    duckdb_version: str,
+    expected_duckdb_version: str | None,
     bucket: str,
     deploy_latest: bool,
     deploy_versioned: bool,
     requested_extensions: set[str] | None = None,
 ) -> None:
+    built_version = layout_duckdb_version(root)
     extensions = discover_extensions(root)
     if not extensions:
         raise FileNotFoundError(f"no extension binaries found below {root}")
+    if expected_duckdb_version and expected_duckdb_version != built_version:
+        print(
+            f"::warning::extension artifacts below {root} were built for DuckDB "
+            f"{built_version}, not {expected_duckdb_version}; deploying under "
+            f"{built_version}",
+            flush=True,
+        )
+    print(f"Deploying extensions built for DuckDB {built_version}", flush=True)
     failures: list[str] = []
     if requested_extensions:
         architectures = sorted({architecture for architecture, _, _ in extensions})
@@ -106,7 +154,7 @@ def deploy_extensions(
                         script.as_posix(),
                         name,
                         extension_version,
-                        duckdb_version,
+                        built_version,
                         architecture,
                         bucket,
                         str(deploy_latest).lower(),
@@ -136,7 +184,12 @@ def main() -> None:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--script", type=Path, required=True)
     parser.add_argument("--extension-version", required=True)
-    parser.add_argument("--duckdb-version", required=True)
+    parser.add_argument(
+        "--duckdb-version",
+        default="",
+        help="Ignored apart from a warning when it differs from the DuckDB "
+        "folder of the artifacts, which is always used",
+    )
     parser.add_argument("--bucket", required=True)
     parser.add_argument(
         "--extensions",
