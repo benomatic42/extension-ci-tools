@@ -151,7 +151,8 @@ jobs:
           cd duckdb
           git fetch --tags
           export DUCKDB_VERSION=`git tag --points-at HEAD`
-          export DUCKDB_VERSION=${DUCKDB_VERSION:=`git log -1 --format=%h`}
+          # A dev build of DuckDB looks extensions up under the first 10 characters of its commit.
+          export DUCKDB_VERSION=${DUCKDB_VERSION:=`git rev-parse HEAD | cut -c1-10`}
           cd ..
           git fetch --tags
           export EXT_VERSION=`git tag --points-at HEAD`
